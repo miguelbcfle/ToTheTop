@@ -1,0 +1,148 @@
+{
+  "entities": {
+    "RankingSession": {
+      "title": "RankingSession",
+      "description": "A user's Beatles catalog ranking session storing catalog filters, active duel state, streak progress, Nowhere Land Vault saved songs, used trivia questions, unlocked badges, and per-song ratings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID of the owner."
+        },
+        "sessionName": {
+          "type": "string",
+          "description": "Display label for this ranking run (1 to 80 chars)."
+        },
+        "includeOfficial": {
+          "type": "boolean",
+          "description": "Include official UK studio catalog (Please Please Me through Let It Be + Past Masters)."
+        },
+        "includeBbc": {
+          "type": "boolean",
+          "description": "Include Live at the BBC albums."
+        },
+        "includeAnthology": {
+          "type": "boolean",
+          "description": "Include Anthology 1-3 albums."
+        },
+        "includeLove": {
+          "type": "boolean",
+          "description": "Include the Love remix album."
+        },
+        "includeDuplicates": {
+          "type": "boolean",
+          "description": "Include alternate takes and duplicate song titles across releases."
+        },
+        "totalSongs": {
+          "type": "integer",
+          "description": "Total number of songs in this session's filtered catalog pool."
+        },
+        "completedComparisons": {
+          "type": "integer",
+          "description": "Total number of head-to-head votes cast in this session."
+        },
+        "currentChampionId": {
+          "type": "string",
+          "description": "Song ID currently holding the champion pedestal (empty when finished)."
+        },
+        "currentChallengerId": {
+          "type": "string",
+          "description": "Song ID currently challenging the champion (empty when finished)."
+        },
+        "currentStreak": {
+          "type": "integer",
+          "description": "Consecutive wins by the current champion."
+        },
+        "championBadgeTier": {
+          "type": "integer",
+          "description": "Highest streak badge tier earned by current champion (0, 4, 10, or 15)."
+        },
+        "remainingQueueIds": {
+          "type": "array",
+          "description": "Ordered list of upcoming challenger song IDs."
+        },
+        "nowhereLandVaultSongIds": {
+          "type": "array",
+          "description": "Up to 4 defeated 15-streak songs permanently saved in the Nowhere Land Vault."
+        },
+        "usedTriviaQuestionIds": {
+          "type": "array",
+          "description": "IDs of Beatles trivia questions already shown in this session to prevent repeats."
+        },
+        "unlockedBadgeIds": {
+          "type": "array",
+          "description": "IDs of achievement badges unlocked by the player in this session."
+        },
+        "playerLevel": {
+          "type": "integer",
+          "description": "Player progression level (0 through 5)."
+        },
+        "highestEraGateShown": {
+          "type": "integer",
+          "description": "Highest Beatles Era Gate screen already presented (0 through 5)."
+        },
+        "phaseOverride": {
+          "type": "integer",
+          "description": "Manual era theme lock (1 through 5) or 0 for automatic progress evolution."
+        },
+        "inPlayoff": {
+          "type": "boolean",
+          "description": "True when user is in the optional end-of-catalog top contender playoff."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "True when the ranking session has finished."
+        },
+        "songScores": {
+          "type": "object",
+          "description": "Map of songId to per-song standing metrics (rating, wins, losses, bestStreak, championBonus, hallOfChampions, giantSlayerWins, earnedBadgeIds)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when session was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when session was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "sessionName",
+        "includeOfficial",
+        "includeBbc",
+        "includeAnthology",
+        "includeLove",
+        "includeDuplicates",
+        "totalSongs",
+        "completedComparisons",
+        "currentChampionId",
+        "currentChallengerId",
+        "currentStreak",
+        "championBadgeTier",
+        "remainingQueueIds",
+        "nowhereLandVaultSongIds",
+        "usedTriviaQuestionIds",
+        "unlockedBadgeIds",
+        "playerLevel",
+        "highestEraGateShown",
+        "phaseOverride",
+        "inPlayoff",
+        "completed",
+        "songScores",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/RankingSession"
+      },
+      "description": "Per-user Beatles song ranking sessions strictly isolated to the authenticated owner."
+    }
+  }
+}

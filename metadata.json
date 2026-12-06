@@ -1,0 +1,6 @@
+{
+  "name": "The Top of the Slide",
+  "description": "Rank the entire Beatles catalog across five evolving eras with live audio previews, 15 custom badges, the Nowhere Land Vault trivia feature, and YouTube Music export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

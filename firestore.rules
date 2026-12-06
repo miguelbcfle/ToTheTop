@@ -1,0 +1,131 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened security helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidRankingSession(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.sessionName is string && data.sessionName.size() >= 1 && data.sessionName.size() <= 80 &&
+             data.includeOfficial is bool &&
+             data.includeBbc is bool &&
+             data.includeAnthology is bool &&
+             data.includeLove is bool &&
+             data.includeDuplicates is bool &&
+             data.totalSongs is int && data.totalSongs >= 2 && data.totalSongs <= 600 &&
+             data.completedComparisons is int && data.completedComparisons >= 0 && data.completedComparisons <= 100000 &&
+             data.currentChampionId is string && data.currentChampionId.size() <= 128 &&
+             data.currentChallengerId is string && data.currentChallengerId.size() <= 128 &&
+             data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 1000 &&
+             data.championBadgeTier is int && data.championBadgeTier in [0, 4, 10, 15, 20] &&
+             isStringList(data.remainingQueueIds, 600) &&
+             isStringList(data.nowhereLandVaultSongIds, 4) &&
+             isStringList(data.usedTriviaQuestionIds, 50) &&
+             isStringList(data.unlockedBadgeIds, 30) &&
+             data.playerLevel is int && data.playerLevel >= 0 && data.playerLevel <= 5 &&
+             data.highestEraGateShown is int && data.highestEraGateShown >= 0 && data.highestEraGateShown <= 5 &&
+             data.phaseOverride is int && data.phaseOverride >= 0 && data.phaseOverride <= 5 &&
+             data.inPlayoff is bool &&
+             data.completed is bool &&
+             data.songScores is map && data.songScores.size() <= 600 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/sessions/{sessionId} {
+      allow list: if isOwner(userId);
+
+      allow get: if isOwner(userId) && isValidId(sessionId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'sessionName', 'includeOfficial', 'includeBbc',
+                         'includeAnthology', 'includeLove', 'includeDuplicates',
+                         'totalSongs', 'completedComparisons', 'currentChampionId',
+                         'currentChallengerId', 'currentStreak', 'championBadgeTier',
+                         'remainingQueueIds', 'nowhereLandVaultSongIds', 'usedTriviaQuestionIds',
+                         'unlockedBadgeIds', 'playerLevel', 'highestEraGateShown',
+                         'phaseOverride', 'inPlayoff', 'completed', 'songScores',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'sessionName', 'includeOfficial', 'includeBbc',
+                         'includeAnthology', 'includeLove', 'includeDuplicates',
+                         'totalSongs', 'completedComparisons', 'currentChampionId',
+                         'currentChallengerId', 'currentStreak', 'championBadgeTier',
+                         'remainingQueueIds', 'nowhereLandVaultSongIds', 'usedTriviaQuestionIds',
+                         'unlockedBadgeIds', 'playerLevel', 'highestEraGateShown',
+                         'phaseOverride', 'inPlayoff', 'completed', 'songScores',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidRankingSession(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       isValidRankingSession(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().includeOfficial == existing().includeOfficial &&
+                       incoming().includeBbc == existing().includeBbc &&
+                       incoming().includeAnthology == existing().includeAnthology &&
+                       incoming().includeLove == existing().includeLove &&
+                       incoming().includeDuplicates == existing().includeDuplicates &&
+                       incoming().totalSongs == existing().totalSongs &&
+                       (
+                         // Action 1: Active ranking gameplay mutation
+                         (
+                           existing().completed == false &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'sessionName', 'completedComparisons', 'currentChampionId',
+                             'currentChallengerId', 'currentStreak', 'championBadgeTier',
+                             'remainingQueueIds', 'nowhereLandVaultSongIds', 'usedTriviaQuestionIds',
+                             'unlockedBadgeIds', 'playerLevel', 'highestEraGateShown',
+                             'phaseOverride', 'inPlayoff', 'completed', 'songScores', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Terminal completed session — only cosmetic era override / rename allowed
+                         (
+                           existing().completed == true &&
+                           incoming().completed == true &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'sessionName', 'phaseOverride', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(sessionId);
+    }
+  }
+}
