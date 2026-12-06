@@ -88,6 +88,7 @@ sealed interface GameOverlayEvent {
 }
 
 enum class VaultPromptStage {
+    FULL_VAULT_PRECHECK,
     TRIVIA_QUESTION,
     TRIVIA_WRONG,
     CHOOSE_SLOT_REPLACEMENT
@@ -394,13 +395,23 @@ class RankingViewModel(
         }
         val candidate = BeatlesCatalogData.findById(songId) ?: return
         audioCoordinator.stopAll()
-        launchVaultTriviaPrompt(
-            current = current,
-            candidate = candidate,
-            source = VaultRequestSource.ACTIVE_MATCHUP,
-            streakCount = if (songId == current.currentChampionId) current.currentStreak else 0,
-            replaceHead = false
-        )
+        val streakCount = if (songId == current.currentChampionId) current.currentStreak else 0
+        if (current.nowhereLandVaultSongIds.size >= RankingEngine.MAX_VAULT_SLOTS) {
+            openFullVaultPrecheck(
+                candidate = candidate,
+                source = VaultRequestSource.ACTIVE_MATCHUP,
+                streakCount = streakCount,
+                replaceHead = false
+            )
+        } else {
+            launchVaultTriviaPrompt(
+                current = current,
+                candidate = candidate,
+                source = VaultRequestSource.ACTIVE_MATCHUP,
+                streakCount = streakCount,
+                replaceHead = false
+            )
+        }
     }
 
     fun requestVaultFromStreakBreaker(defeatedSongId: String, streakCount: Int) {
@@ -409,12 +420,68 @@ class RankingViewModel(
         if (defeatedSongId in current.nowhereLandVaultSongIds) return
         val candidate = BeatlesCatalogData.findById(defeatedSongId) ?: return
         audioCoordinator.stopAll()
-        launchVaultTriviaPrompt(
-            current = current,
-            candidate = candidate,
-            source = VaultRequestSource.STREAK_BREAKER,
+        if (current.nowhereLandVaultSongIds.size >= RankingEngine.MAX_VAULT_SLOTS) {
+            openFullVaultPrecheck(
+                candidate = candidate,
+                source = VaultRequestSource.STREAK_BREAKER,
+                streakCount = streakCount,
+                replaceHead = true
+            )
+        } else {
+            launchVaultTriviaPrompt(
+                current = current,
+                candidate = candidate,
+                source = VaultRequestSource.STREAK_BREAKER,
+                streakCount = streakCount,
+                replaceHead = true
+            )
+        }
+    }
+
+    private fun openFullVaultPrecheck(
+        candidate: CatalogSong,
+        source: VaultRequestSource,
+        streakCount: Int,
+        replaceHead: Boolean
+    ) {
+        val variant = BadgeManager.pickNowhereLandVaultVariant()
+        val prompt = GameOverlayEvent.NowhereLandVaultPrompt(
+            variant = variant,
+            candidateSong = candidate,
+            source = source,
             streakCount = streakCount,
-            replaceHead = true
+            stage = VaultPromptStage.FULL_VAULT_PRECHECK
+        )
+        if (replaceHead) {
+            replaceHeadOverlay(prompt)
+            audioCoordinator.stopAll()
+        } else {
+            enqueueEvents(listOf(prompt))
+        }
+    }
+
+    /**
+     * When the Vault is full (4/4), deleting a vaulted song immediately frees a slot
+     * (returning that song to the match pool) and launches the Beatles trivia lock.
+     */
+    fun deleteVaultSlotAndStartTrivia(songIdToDelete: String) {
+        val current = _activeSession.value ?: return
+        val head = _overlayQueue.value.firstOrNull() as? GameOverlayEvent.NowhereLandVaultPrompt ?: return
+        if (current.completed || current.inPlayoff) return
+
+        val updated = RankingEngine.removeFromNowhereLandVault(current, songIdToDelete)
+        _activeSession.value = updated
+        val deletedTitle = BeatlesCatalogData.findById(songIdToDelete)?.title ?: "Song"
+        _lastStatusBanner.value = "\"$deletedTitle\" removed from Nowhere Land Vault and returned to the match pool."
+        persistActiveSession(updated)
+
+        launchVaultTriviaPrompt(
+            current = updated,
+            candidate = head.candidateSong,
+            source = head.source,
+            streakCount = head.streakCount,
+            replaceHead = true,
+            preferredVariant = head.variant
         )
     }
 
@@ -423,14 +490,15 @@ class RankingViewModel(
         candidate: CatalogSong,
         source: VaultRequestSource,
         streakCount: Int,
-        replaceHead: Boolean
+        replaceHead: Boolean,
+        preferredVariant: NowhereLandVaultVariant? = null
     ) {
-        val variant = BadgeManager.pickNowhereLandVaultVariant()
+        val variant = preferredVariant ?: BadgeManager.pickNowhereLandVaultVariant()
         val usedSet = current.usedTriviaQuestionIds.toSet()
         val nextQuestion = BeatlesTriviaBank.pickNextUnusedQuestion(usedSet)
 
         if (nextQuestion == null) {
-            // All trivia questions in bank already used in this session -> allow direct open or slot pick
+            // All trivia questions in bank already used in this session -> allow direct save or slot pick
             val prompt = GameOverlayEvent.NowhereLandVaultPrompt(
                 variant = variant,
                 candidateSong = candidate,
@@ -451,8 +519,7 @@ class RankingViewModel(
                 completeVaultSaveAndShowBadge(
                     current = current,
                     head = prompt,
-                    replaceSongId = null,
-                    extraNote = BeatlesTriviaBank.ALL_USED_MESSAGE
+                    replaceSongId = null
                 )
             }
             return
@@ -510,8 +577,7 @@ class RankingViewModel(
                 completeVaultSaveAndShowBadge(
                     current = current,
                     head = head,
-                    replaceSongId = null,
-                    extraNote = question.funFact
+                    replaceSongId = null
                 )
             }
         } else {
@@ -532,24 +598,17 @@ class RankingViewModel(
     fun replaceVaultSlotAndSave(songIdToDelete: String) {
         val current = _activeSession.value ?: return
         val head = _overlayQueue.value.firstOrNull() as? GameOverlayEvent.NowhereLandVaultPrompt ?: return
-        val note = when {
-            head.allQuestionsExhausted -> BeatlesTriviaBank.ALL_USED_MESSAGE
-            head.activeQuestion != null -> head.activeQuestion.funFact
-            else -> null
-        }
         completeVaultSaveAndShowBadge(
             current = current,
             head = head,
-            replaceSongId = songIdToDelete,
-            extraNote = note
+            replaceSongId = songIdToDelete
         )
     }
 
     private fun completeVaultSaveAndShowBadge(
         current: RankingSession,
         head: GameOverlayEvent.NowhereLandVaultPrompt,
-        replaceSongId: String?,
-        extraNote: String?
+        replaceSongId: String?
     ) {
         val fromMatchup = head.source == VaultRequestSource.ACTIVE_MATCHUP
         val saveOutcome = RankingEngine.saveToNowhereLandVaultWithBadge(
@@ -569,9 +628,10 @@ class RankingViewModel(
         prefetchUpcomingMedia(saveOutcome.updatedSession)
         persistActiveSession(saveOutcome.updatedSession)
 
+        // Never pass detached trivia answer text above the player on Vault celebration cards
         val badgeReveal = GameOverlayEvent.BadgeReveal(
             badgeEvent = saveOutcome.vaultBadge,
-            extraNote = extraNote
+            extraNote = null
         )
         audioCoordinator.stopAll()
         replaceHeadOverlay(badgeReveal)

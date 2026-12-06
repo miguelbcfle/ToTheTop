@@ -997,7 +997,7 @@ fun BadgeCelebrationDialog(
                     )
                 }
 
-                if (!extraNote.isNullOrBlank()) {
+                if (!extraNote.isNullOrBlank() && badgeEvent.badge.category != BadgeCategory.NOWHERE_LAND_VAULT_POOL) {
                     Text(
                         text = extraNote,
                         fontFamily = PlusJakartaSansFont,
@@ -1289,6 +1289,7 @@ fun NowhereLandVaultDialog(
     prompt: GameOverlayEvent.NowhereLandVaultPrompt,
     currentVaultSongIds: List<String>,
     audioState: AudioPlaybackState,
+    onDeleteVaultSlotBeforeTrivia: (String) -> Unit,
     onSubmitAnswer: (Int) -> Unit,
     onReplaceVaultSlot: (String) -> Unit,
     onClose: () -> Unit
@@ -1349,7 +1350,85 @@ fun NowhereLandVaultDialog(
                     }
                 }
 
+                val declineActionText = if (prompt.source == VaultRequestSource.ACTIVE_MATCHUP) {
+                    "Keep in Match Instead"
+                } else {
+                    "Let Streak Breaker Stand"
+                }
+
                 when (prompt.stage) {
+                    VaultPromptStage.FULL_VAULT_PRECHECK -> {
+                        EngravedBrassTitle(
+                            text = "THE VAULT IS FULL",
+                            fontSize = 24.sp,
+                            lineHeight = 28.sp
+                        )
+                        Text(
+                            text = if (prompt.source == VaultRequestSource.ACTIVE_MATCHUP) {
+                                "All 4 Vault slots are full. Delete a song below to open a slot before entering the Vault for \"${prompt.candidateSong.title}\", or keep it in this match."
+                            } else {
+                                "All 4 Vault slots are full. Delete a song below to open a slot before trying to rescue \"${prompt.candidateSong.title}\", or let the Streak Breaker stand."
+                            },
+                            fontFamily = PlusJakartaSansFont,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = AntiqueParchment.copy(alpha = 0.90f),
+                            textAlign = TextAlign.Center
+                        )
+
+                        currentVaultSongIds.forEachIndexed { slotIdx, savedId ->
+                            val savedSong = BeatlesCatalogData.findById(savedId)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.innerBoxBg,
+                                border = BorderStroke(1.2.dp, palette.accentMid.copy(alpha = 0.75f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = savedSong?.title ?: savedId,
+                                            fontFamily = PlusJakartaSansFont,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = AntiqueParchment
+                                        )
+                                        Text(
+                                            text = savedSong?.album ?: "",
+                                            fontFamily = PlusJakartaSansFont,
+                                            fontSize = 12.sp,
+                                            color = palette.accentBright.copy(alpha = 0.80f)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    AntiqueBrassSecondaryButton(
+                                        text = "Delete",
+                                        icon = Icons.Default.Delete,
+                                        onClick = { onDeleteVaultSlotBeforeTrivia(savedId) },
+                                        height = 48.dp,
+                                        modifier = Modifier.testTag("full_vault_delete_slot_$slotIdx")
+                                    )
+                                }
+                            }
+                        }
+
+                        AntiqueBrassButton(
+                            text = declineActionText.uppercase(),
+                            onClick = onClose,
+                            height = 50.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vault_full_decline_button")
+                        )
+                    }
+
                     VaultPromptStage.TRIVIA_QUESTION -> {
                         val question = prompt.activeQuestion
                         Text(
@@ -1418,7 +1497,7 @@ fun NowhereLandVaultDialog(
                             onClick = onClose,
                             modifier = Modifier.testTag("vault_decline_button")
                         ) {
-                            Text("Keep in Match Instead", color = palette.accentBright)
+                            Text(declineActionText, color = palette.accentBright)
                         }
                     }
 

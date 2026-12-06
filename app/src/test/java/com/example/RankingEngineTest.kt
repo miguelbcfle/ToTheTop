@@ -302,50 +302,109 @@ class RankingEngineTest {
     }
 
     @Test
-    fun `strict YouTube export filter rejects fan-made videos and selects official Beatles catalog audio`() {
+    fun `YouTube Audio Art Track matcher decodes HTML entities, prefers Topic and Provided-to-YouTube over music videos, rejects covers, and handles editions gracefully`() {
         val repo = YouTubeExportRepository()
-        val fanCover = YouTubeSearchItem(
-            id = YouTubeVideoId("fan123"),
+
+        // 1. HTML-escaped apostrophe & ampersand titles match cleanly ("Don&#39;t Let Me Down", "Twist &amp; Shout")
+        val htmlEscapedTopic = YouTubeSearchItem(
+            id = YouTubeVideoId("dont_art_track"),
             snippet = YouTubeSearchSnippet(
-                title = "Blackbird - The Beatles (Acoustic Cover)",
-                channelId = "UC_RANDOM_FAN",
-                channelTitle = "GuitarFan99",
-                description = "My acoustic guitar cover!"
+                title = "Don&#39;t Let Me Down (Remastered 2009)",
+                channelId = "UC4dqLAF7yT-_DTPYzuQUT0w",
+                channelTitle = "The Beatles - Topic",
+                description = "Provided to YouTube by Universal Music Group · Don&#39;t Let Me Down · The Beatles"
             )
         )
-        val fanLyrics = YouTubeSearchItem(
-            id = YouTubeVideoId("lyrics456"),
+        val officialMusicVideo = YouTubeSearchItem(
+            id = YouTubeVideoId("dont_music_video"),
             snippet = YouTubeSearchSnippet(
-                title = "The Beatles - Blackbird Lyrics",
-                channelId = "UC_LYRIC_CHANNEL",
-                channelTitle = "Classic Rock Lyrics",
-                description = "Fan lyric video"
+                title = "The Beatles - Don&#39;t Let Me Down (Official Music Video)",
+                channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
+                channelTitle = "TheBeatlesVEVO",
+                description = "Official Music Video for Don't Let Me Down by The Beatles"
             )
         )
-        val officialRemix = YouTubeSearchItem(
+        val karaoke = YouTubeSearchItem(
+            id = YouTubeVideoId("dont_karaoke"),
+            snippet = YouTubeSearchSnippet(
+                title = "Don&#39;t Let Me Down (Karaoke Version)",
+                channelId = "UC_KARAOKE",
+                channelTitle = "Sing Along Karaoke - Topic",
+                description = "Provided to YouTube by Karaoke · The Beatles tribute"
+            )
+        )
+        val acousticCover = YouTubeSearchItem(
+            id = YouTubeVideoId("dont_cover"),
+            snippet = YouTubeSearchSnippet(
+                title = "The Beatles - Don&#39;t Let Me Down (Acoustic Cover)",
+                channelId = "UC_COVER",
+                channelTitle = "GuitarFan - Topic",
+                description = "Provided to YouTube by Indie · Acoustic cover of The Beatles"
+            )
+        )
+
+        // Junk is always hard-rejected
+        assertNull(
+            repo.pickBestOfficialCandidate(
+                listOf(karaoke, acousticCover),
+                "Don't Let Me Down",
+                ExportVersion.LATEST_RELEASED
+            )
+        )
+        // Official Audio Art Track ("The Beatles - Topic" + "Provided to YouTube by") beats Vevo Official Music Video
+        assertEquals(
+            "dont_art_track",
+            repo.pickBestOfficialCandidate(
+                listOf(karaoke, acousticCover, officialMusicVideo, htmlEscapedTopic),
+                "Don't Let Me Down",
+                ExportVersion.LATEST_RELEASED
+            )
+        )
+
+        // HTML ampersand (&amp;) + "Various Artists - Topic" Art Track mentioning The Beatles in description
+        val variousArtistsTwist = YouTubeSearchItem(
+            id = YouTubeVideoId("twist_va_topic"),
+            snippet = YouTubeSearchSnippet(
+                title = "Twist &amp; Shout (Remastered 2009)",
+                channelId = "UC_VA_TOPIC",
+                channelTitle = "Various Artists - Topic",
+                description = "Provided to YouTube by Universal Music Group · Twist &amp; Shout · The Beatles"
+            )
+        )
+        val liveConcertTwist = YouTubeSearchItem(
+            id = YouTubeVideoId("twist_live_shea"),
+            snippet = YouTubeSearchSnippet(
+                title = "The Beatles - Twist &amp; Shout (Live At Shea Stadium)",
+                channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
+                channelTitle = "The Beatles",
+                description = "Live concert video"
+            )
+        )
+        assertEquals(
+            "twist_va_topic",
+            repo.pickBestOfficialCandidate(
+                listOf(liveConcertTwist, variousArtistsTwist),
+                "Twist and Shout",
+                ExportVersion.REMASTERED
+            )
+        )
+
+        // 2. Edition preference + graceful fallback on studio tracks (never skips when official audio exists!)
+        val official2018Mix = YouTubeSearchItem(
             id = YouTubeVideoId("remix555"),
             snippet = YouTubeSearchSnippet(
                 title = "Blackbird (2018 Mix)",
-                channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
-                channelTitle = "The Beatles",
-                description = "Provided to YouTube by Universal Music Group · Blackbird (2018 Mix)"
-            )
-        )
-        val djRemix = YouTubeSearchItem(
-            id = YouTubeVideoId("dj666"),
-            snippet = YouTubeSearchSnippet(
-                title = "The Beatles - Blackbird (Club Remix)",
-                channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
-                channelTitle = "The Beatles",
-                description = "Remix"
+                channelId = "UC4dqLAF7yT-_DTPYzuQUT0w",
+                channelTitle = "The Beatles - Topic",
+                description = "Provided to YouTube by Universal Music Group · Blackbird (2018 Mix) · The Beatles"
             )
         )
         val officialRemaster = YouTubeSearchItem(
             id = YouTubeVideoId("official789"),
             snippet = YouTubeSearchSnippet(
                 title = "Blackbird (Remastered 2009)",
-                channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
-                channelTitle = "The Beatles",
+                channelId = "UC4dqLAF7yT-_DTPYzuQUT0w",
+                channelTitle = "The Beatles - Topic",
                 description = "Provided to YouTube by Universal Music Group · Blackbird · The Beatles"
             )
         )
@@ -353,43 +412,63 @@ class RankingEngineTest {
             id = YouTubeVideoId("mono900"),
             snippet = YouTubeSearchSnippet(
                 title = "Blackbird (Mono)",
-                channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
-                channelTitle = "The Beatles",
-                description = "Provided to YouTube by Universal Music Group · Blackbird (Mono)"
+                channelId = "UC4dqLAF7yT-_DTPYzuQUT0w",
+                channelTitle = "The Beatles - Topic",
+                description = "Provided to YouTube by Universal Music Group · Blackbird (Mono) · The Beatles"
             )
         )
 
-        // REMASTERED excludes 2018 Mix and selects 2009 Remaster
-        assertNull(repo.pickBestOfficialCandidate(listOf(fanCover, fanLyrics, officialRemix, djRemix), "Blackbird", ExportVersion.REMASTERED))
-        val selectedRemaster = repo.pickBestOfficialCandidate(
-            listOf(fanCover, fanLyrics, officialRemix, djRemix, officialRemaster),
-            "Blackbird",
-            ExportVersion.REMASTERED
+        // REMASTERED prefers Remastered 2009 over 2018 Mix, and gracefully falls back to 2018 Mix if no remaster exists
+        assertEquals(
+            "official789",
+            repo.pickBestOfficialCandidate(listOf(official2018Mix, officialRemaster), "Blackbird", ExportVersion.REMASTERED)
         )
-        assertEquals("official789", selectedRemaster)
-
-        // LATEST_RELEASED prefers official 2018 Mix over 2009 Remaster while rejecting fan/DJ uploads
-        val selectedLatest = repo.pickBestOfficialCandidate(
-            listOf(fanCover, fanLyrics, djRemix, officialRemaster, officialRemix),
-            "Blackbird",
-            ExportVersion.LATEST_RELEASED
+        assertEquals(
+            "remix555",
+            repo.pickBestOfficialCandidate(listOf(official2018Mix), "Blackbird", ExportVersion.REMASTERED)
         )
-        assertEquals("remix555", selectedLatest)
 
-        // MONO strictly requires Mono and rejects stereo remasters
-        assertNull(repo.pickBestOfficialCandidate(listOf(officialRemaster, officialRemix), "Blackbird", ExportVersion.MONO))
+        // LATEST_RELEASED prefers official 2018 Mix over 2009 Remaster
+        assertEquals(
+            "remix555",
+            repo.pickBestOfficialCandidate(listOf(officialRemaster, official2018Mix), "Blackbird", ExportVersion.LATEST_RELEASED)
+        )
+
+        // MONO prefers Mono over Remastered, and gracefully falls back to official stereo audio when no Mono exists
         assertEquals(
             "mono900",
             repo.pickBestOfficialCandidate(listOf(officialRemaster, officialMono), "Blackbird", ExportVersion.MONO)
         )
+        assertEquals(
+            "official789",
+            repo.pickBestOfficialCandidate(listOf(officialRemaster), "Blackbird", ExportVersion.MONO)
+        )
 
-        // Strict BBC catalog check rejects studio album upload and selects official BBC Art Track
+        // 3. Multi-pass queries never quote the song title or include full album names
+        assertEquals(
+            "The Beatles Let It Be \"Provided to YouTube\"",
+            repo.buildPass1Query("The Beatles", "Let It Be", CatalogGroup.OFFICIAL_STUDIO, ExportVersion.LATEST_RELEASED)
+        )
+        assertEquals(
+            "The Beatles Let It Be Remastered \"Provided to YouTube\"",
+            repo.buildPass1Query("The Beatles", "Let It Be", CatalogGroup.OFFICIAL_STUDIO, ExportVersion.REMASTERED)
+        )
+        assertEquals(
+            "The Beatles Let It Be \"Provided to YouTube\"",
+            repo.buildPass2Query("The Beatles", "Let It Be", CatalogGroup.OFFICIAL_STUDIO)
+        )
+        assertEquals(
+            "The Beatles Let It Be audio",
+            repo.buildPass3Query("The Beatles", "Let It Be", CatalogGroup.OFFICIAL_STUDIO)
+        )
+
+        // 4. Strict BBC catalog check rejects studio album upload & region-blocked track, selects playable official BBC Art Track
         val studioTicket = YouTubeVideoDetail(
             id = "studio_bbc_wrong",
             snippet = YouTubeSearchSnippet(
                 title = "I Saw Her Standing There (Remastered 2009)",
                 channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
-                channelTitle = "The Beatles",
+                channelTitle = "The Beatles - Topic",
                 description = "Provided to YouTube by Universal Music Group · Please Please Me",
                 categoryId = "10"
             ),
@@ -400,7 +479,7 @@ class RankingEngineTest {
             snippet = YouTubeSearchSnippet(
                 title = "I Saw Her Standing There (Live At The BBC For \"Saturday Club\" / 1963)",
                 channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
-                channelTitle = "The Beatles",
+                channelTitle = "The Beatles - Topic",
                 description = "Provided to YouTube by Universal Music Group · On Air - Live at the BBC Volume 2",
                 categoryId = "10"
             ),
@@ -414,7 +493,7 @@ class RankingEngineTest {
             snippet = YouTubeSearchSnippet(
                 title = "I Saw Her Standing There (Live At The BBC For \"Saturday Club\" / 1963)",
                 channelId = YouTubeExportRepository.OFFICIAL_BEATLES_CHANNEL_ID,
-                channelTitle = "The Beatles",
+                channelTitle = "The Beatles - Topic",
                 description = "Provided to YouTube by Universal Music Group · On Air - Live at the BBC Volume 2",
                 categoryId = "10"
             ),

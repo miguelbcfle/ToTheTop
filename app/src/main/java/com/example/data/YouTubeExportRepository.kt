@@ -124,18 +124,6 @@ private interface YouTubeDataApi {
         @Query("part") part: String = "snippet",
         @Query("type") type: String = "video",
         @Query("videoCategoryId") categoryId: String = "10",
-        @Query("regionCode") regionCode: String,
-        @Query("maxResults") maxResults: Int = 15,
-        @Query("q") query: String
-    ): YouTubeSearchResponse
-
-    @GET("youtube/v3/search")
-    suspend fun searchVideoOnChannel(
-        @Header("Authorization") bearerToken: String,
-        @Query("part") part: String = "snippet",
-        @Query("type") type: String = "video",
-        @Query("channelId") channelId: String,
-        @Query("regionCode") regionCode: String,
         @Query("maxResults") maxResults: Int = 15,
         @Query("q") query: String
     ): YouTubeSearchResponse
@@ -179,13 +167,22 @@ data class YouTubeExportResult(
 ) {
     val missedTitles: List<String>
         get() = missedTracks.map { it.title }
+
+    val skippedTitles: List<String>
+        get() = missedTitles
 }
+
+internal data class ScoredYouTubeCandidate(
+    val videoId: String,
+    val score: Int,
+    val isOfficialArtTrack: Boolean,
+    val matchesRequestedEdition: Boolean
+)
 
 class YouTubeExportRepository {
     companion object {
         const val YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
 
-        // Verified official YouTube channels for The Beatles & Quarrymen catalog
         const val OFFICIAL_BEATLES_CHANNEL_ID = "UCc4K7bAqpdBP8jh1j9XZAww"
         private val OFFICIAL_BEATLES_CHANNEL_IDS = setOf(
             OFFICIAL_BEATLES_CHANNEL_ID,        // The Beatles (Official Artist Channel)
@@ -193,12 +190,10 @@ class YouTubeExportRepository {
             "UC2XdaAVURebkxfcrNzxU8XQ"           // TheBeatlesVEVO
         )
 
-        private val OFFICIAL_CHANNEL_TITLES = setOf(
+        private val OFFICIAL_MAIN_CHANNELS = setOf(
             "the beatles",
-            "the beatles - topic",
             "thebeatlesvevo",
-            "the quarrymen",
-            "the quarrymen - topic"
+            "the quarrymen"
         )
 
         private val QUARRYMEN_TITLES = setOf(
@@ -209,7 +204,15 @@ class YouTubeExportRepository {
             "youll be mine"
         )
 
-        // Tracks whose official Beatles release exists primarily on Anthology 1–3
+        private val INSTRUMENTAL_TITLES = setOf(
+            "cayenne",
+            "cry for a shadow",
+            "12 bar original",
+            "flying",
+            "revolution 9",
+            "gnik nus"
+        )
+
         private val ANTHOLOGY_EXCLUSIVE_TITLES = setOf(
             "free as a bird",
             "real love",
@@ -235,59 +238,87 @@ class YouTubeExportRepository {
             "come and get it"
         )
 
-        // Always block unofficial fan uploads, covers, DJ remixes, karaoke, tutorials, documentaries
-        private val FAN_AND_UNOFFICIAL_BLOCKLIST = listOf(
-            "club mix",
-            "extended mix",
-            "dj mix",
-            "dj ",
-            "bootleg",
-            "unofficial",
-            "cover",
+        // Hard-reject ONLY obvious non-song junk (karaoke, covers, tutorials, tributes, reactions, etc.)
+        private val HARD_REJECT_JUNK_PHRASES = listOf(
             "karaoke",
-            "lyric video",
-            "lyrics",
-            "tutorial",
+            "tribute",
+            "backing track",
             "guitar lesson",
             "piano lesson",
-            "drum cover",
+            "piano tutorial",
+            "guitar tutorial",
             "bass cover",
+            "drum cover",
+            "guitar cover",
             "acoustic cover",
-            "piano version",
-            "orchestra",
-            "symphony",
+            "vocal cover",
+            "piano cover",
+            "ukulele cover",
+            "violin cover",
+            "cover by",
             "reaction",
-            "tribute",
-            "fan made",
-            "fan-made",
-            "fan video",
-            "made famous",
-            "instrumental version",
-            "backing track",
-            "8d audio",
+            "lullaby",
+            "music box",
             "8-bit",
             "8 bit",
-            "lo-fi",
-            "lofi",
             "sped up",
             "slowed",
             "nightcore",
-            "reverb",
+            "midi",
             "parody",
             "mashup",
             "ai cover",
-            "review",
-            "breakdown",
-            "ranking",
-            "behind the scenes",
-            "making of",
-            "trailer",
-            "documentary",
-            "interview"
+            "8d audio"
         )
 
-        // Official newer Giles Martin / anniversary remix years (allowed for LATEST_RELEASED, rejected for REMASTERED/MONO)
-        private val OFFICIAL_REMIX_YEAR_REGEX = Regex("\\b(2017|2018|2019|2020|2021|2022|2023|2024|2025)\\s*(stereo\\s*)?(mix|remix)\\b")
+        private val STANDALONE_COVER_REGEX = Regex("\\bcover\\b", RegexOption.IGNORE_CASE)
+
+        private val MUSIC_VIDEO_PHRASES = listOf(
+            "official music video",
+            "music video",
+            "official video",
+            "lyric video",
+            "promo film",
+            "promotional film"
+        )
+
+        private val LIVE_CONCERT_PHRASES = listOf(
+            "live at",
+            "live in",
+            "live from",
+            "live on",
+            "ed sullivan",
+            "shea stadium",
+            "hollywood bowl",
+            "budokan",
+            "rooftop concert"
+        )
+
+        private val EDITION_KEYWORDS = setOf(
+            "remastered", "remaster", "mix", "remix", "stereo", "mono", "audio",
+            "official", "version", "single", "deluxe", "edition", "original",
+            "anniversary", "super", "take", "demo", "outtake", "session",
+            "bbc", "live", "at", "the", "on", "air", "vol", "volume", "2", "1",
+            "anthology", "love", "beatles", "quarrymen", "from", "for", "with",
+            "naked", "edit", "radio", "studio", "master", "reissue", "bonus",
+            "track", "soundtrack", "hd", "hq"
+        )
+
+        private val YEAR_TOKEN_REGEX = Regex("^(19[5-9]\\d|20[0-2]\\d)$")
+        private val OFFICIAL_REMIX_YEAR_REGEX = Regex("\\b(201[7-9]|202[0-6])\\s*(stereo\\s*)?(mix|remix)\\b")
+        private val LEADING_ARTIST_PREFIX_REGEX = Regex(
+            "^\\s*(?:the\\s+beatles|beatles|the\\s+quarrymen|quarrymen)\\s*[-–—:|]\\s*",
+            RegexOption.IGNORE_CASE
+        )
+        private val TRAILING_DASH_EDITION_REGEX = Regex(
+            "\\s*[-–—]\\s*(?:remaster(?:ed)?|20\\d\\d\\s*(?:stereo\\s*)?(?:mix|remix)|mono|stereo|official\\s*audio|audio|live|take\\s*\\d+|anthology|single|deluxe|love\\s*version|bbc).*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val EDITION_PARENS_REGEX = Regex(
+            "\\s*[(\\[]([^)\\]]*(?:remaster|mix|mono|stereo|official|audio|deluxe|version|single|live|bbc|on air|anthology|take\\s*\\d+|demo|naked|anniversary|edition|from\\s+|20\\d\\d|19\\d\\d)[^)\\]]*)[)\\]]",
+            RegexOption.IGNORE_CASE
+        )
+        private val ANY_PARENS_REGEX = Regex("\\s*[(\\[][^)\\]]*[)\\]]")
     }
 
     private val api: YouTubeDataApi by lazy {
@@ -306,7 +337,7 @@ class YouTubeExportRepository {
             .create(YouTubeDataApi::class.java)
     }
 
-    private class QuotaExceededSignal(message: String) : Exception(message)
+    private class FatalAuthOrQuotaException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     suspend fun createYouTubeMusicPlaylist(
         accessToken: String,
@@ -329,20 +360,23 @@ class YouTubeExportRepository {
             }
             val editionSummary = if (hasCustomMix) "Custom per-track editions" else defaultVersion.displayName
 
-            val created = api.createPlaylist(
-                bearerToken = bearer,
-                body = CreatePlaylistRequest(
-                    snippet = YouTubePlaylistSnippet(
-                        title = playlistTitle.ifBlank { "My Top ${entries.size} Beatles ($editionSummary)" },
-                        description = "Official Beatles Catalog · Ranked in The Top of the Slide · $editionSummary"
-                    ),
-                    status = YouTubePlaylistStatus(privacyStatus = "private")
+            val created = try {
+                api.createPlaylist(
+                    bearerToken = bearer,
+                    body = CreatePlaylistRequest(
+                        snippet = YouTubePlaylistSnippet(
+                            title = playlistTitle.ifBlank { "My Top ${entries.size} Beatles ($editionSummary)" },
+                            description = "Official Beatles Audio · Ranked in The Top of the Slide · $editionSummary"
+                        ),
+                        status = YouTubePlaylistStatus(privacyStatus = "private")
+                    )
                 )
-            )
+            } catch (e: HttpException) {
+                throw mapFatalHttpException(e)
+            }
 
             var matched = 0
             val missed = mutableListOf<MissedExportTrack>()
-            var quotaHit = false
 
             for (index in entries.indices) {
                 val entry = entries[index]
@@ -351,42 +385,20 @@ class YouTubeExportRepository {
                     onTrackProgress(index + 1, entries.size, entry.song.title)
                 }
 
-                if (quotaHit) {
-                    missed.add(
-                        MissedExportTrack(
-                            title = entry.song.title,
-                            version = targetVersion,
-                            reason = "YouTube API daily quota limit reached"
-                        )
-                    )
-                    continue
-                }
-
-                val videoId = try {
-                    resolveStrictOfficialVideoId(
-                        bearer = bearer,
-                        entry = entry,
-                        version = targetVersion,
-                        regionCode = regionCode
-                    )
-                } catch (_: QuotaExceededSignal) {
-                    quotaHit = true
-                    missed.add(
-                        MissedExportTrack(
-                            title = entry.song.title,
-                            version = targetVersion,
-                            reason = "YouTube API daily quota limit reached"
-                        )
-                    )
-                    continue
-                }
+                // Multi-pass Audio Art Track search — aborts immediately on HTTP 401/403, otherwise continues!
+                val videoId = resolveBestOfficialAudioVideoId(
+                    bearer = bearer,
+                    entry = entry,
+                    version = targetVersion,
+                    regionCode = regionCode
+                )
 
                 if (!videoId.isNullOrBlank()) {
                     val inserted = insertPlaylistItemWithRetry(bearer, created.id, videoId)
                     if (inserted) {
                         matched++
-                        // Gentle pacing prevents YouTube playlistItems 409 concurrent-write conflicts
-                        delay(250L)
+                        // Gentle pacing avoids YouTube playlistItems 409 concurrent-write conflicts
+                        delay(220L)
                     } else {
                         missed.add(
                             MissedExportTrack(
@@ -397,17 +409,22 @@ class YouTubeExportRepository {
                         )
                     }
                 } else {
+                    val catalogReason = when (entry.song.catalogGroup) {
+                        CatalogGroup.LIVE_BBC -> "No official Live at the BBC audio Art Track found"
+                        CatalogGroup.ANTHOLOGY -> "No official Anthology audio Art Track found"
+                        CatalogGroup.LOVE -> "No official Love album audio Art Track found"
+                        CatalogGroup.OFFICIAL_STUDIO -> "No official Beatles audio Art Track found"
+                    }
                     missed.add(
                         MissedExportTrack(
                             title = entry.song.title,
                             version = targetVersion,
-                            reason = "No exact playable official ${targetVersion.shortLabel} track found"
+                            reason = catalogReason
                         )
                     )
                 }
             }
 
-            // Confirm the real stored item count on YouTube so UI never over-reports hidden/failed inserts
             val verifiedCount = try {
                 api.listPlaylistItems(
                     bearerToken = bearer,
@@ -425,23 +442,34 @@ class YouTubeExportRepository {
                     matchedCount = matched,
                     verifiedPlaylistItemCount = verifiedCount,
                     missedTracks = missed,
-                    quotaLimited = quotaHit
+                    quotaLimited = false
                 )
             )
+        } catch (e: FatalAuthOrQuotaException) {
+            Result.failure(e)
         } catch (e: HttpException) {
-            val code = e.code()
-            val errorText = runCatching { e.response()?.errorBody()?.string().orEmpty() }.getOrDefault("")
-            val message = when {
-                code == 403 && errorText.contains("quotaExceeded", ignoreCase = true) ->
-                    "YouTube Data API daily quota has been reached. Try again later or use Share List / direct track links."
-                code == 401 || code == 403 ->
-                    "YouTube authorization expired or missing permission (HTTP $code). Please re-authorize and try again."
-                else -> "YouTube export failed (HTTP $code): ${e.localizedMessage ?: "Network error"}"
-            }
-            Result.failure(Exception(message, e))
+            Result.failure(mapFatalHttpException(e))
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun mapFatalHttpException(e: HttpException): Exception {
+        val code = e.code()
+        val errorText = runCatching { e.response()?.errorBody()?.string().orEmpty() }.getOrDefault("")
+        val message = when {
+            code == 403 && errorText.contains("quotaExceeded", ignoreCase = true) ->
+                "YouTube Data API v3 daily quota was exceeded (HTTP 403). Please try again tomorrow or use Share List."
+            code == 403 && (errorText.contains("accessNotConfigured", ignoreCase = true) ||
+                errorText.contains("disabled", ignoreCase = true)) ->
+                "YouTube Data API v3 is disabled for this project (HTTP 403). Enable YouTube Data API v3 in Google Cloud Console and retry."
+            code == 403 ->
+                "YouTube Data API v3 is disabled, daily quota was exceeded, or YouTube access was denied (HTTP 403)."
+            code == 401 ->
+                "YouTube authorization expired (HTTP 401). Please sign in and re-authorize YouTube access."
+            else -> "YouTube export failed (HTTP $code): ${e.localizedMessage ?: "Network error"}"
+        }
+        return FatalAuthOrQuotaException(message, e)
     }
 
     private suspend fun insertPlaylistItemWithRetry(
@@ -463,8 +491,11 @@ class YouTubeExportRepository {
                 return true
             } catch (e: HttpException) {
                 val code = e.code()
+                if (code == 401 || code == 403) {
+                    throw mapFatalHttpException(e)
+                }
                 if (code == 409 || code == 500 || code == 503) {
-                    delay(350L * (attempt + 1))
+                    delay(320L * (attempt + 1))
                 } else {
                     return false
                 }
@@ -475,7 +506,13 @@ class YouTubeExportRepository {
         return false
     }
 
-    private suspend fun resolveStrictOfficialVideoId(
+    /**
+     * Quota-conscious 3-Pass Multi-Pass Search Strategy:
+     * - Pass 1 (maxResults=15): `<Artist> <Title> [Edition/Catalog] "Provided to YouTube"`
+     * - Pass 2 (maxResults=12): `<Artist> <Title> [Catalog] "Provided to YouTube"` (only if Pass 1 missed or didn't match official Audio Art Track / requested edition)
+     * - Pass 3 (maxResults=10): `<Artist> <Title> [Catalog] audio` (no quotes; only if Pass 1 + Pass 2 still returned null)
+     */
+    private suspend fun resolveBestOfficialAudioVideoId(
         bearer: String,
         entry: RankedSongEntry,
         version: ExportVersion,
@@ -483,79 +520,89 @@ class YouTubeExportRepository {
     ): String? {
         val song = entry.song
         val cleanTitle = cleanSongTitle(song.title)
-        val normTitle = normalize(cleanTitle)
+        val normTitle = normalizeTitle(cleanTitle)
         val isQuarrymen = song.catalogGroup == CatalogGroup.ANTHOLOGY &&
             QUARRYMEN_TITLES.any { normTitle.contains(it) }
+        val artist = if (isQuarrymen) "The Quarrymen" else "The Beatles"
 
-        val primaryQuery = buildCatalogAwareSearchQuery(
-            cleanTitle = cleanTitle,
-            catalogGroup = song.catalogGroup,
-            version = version,
-            isQuarrymen = isQuarrymen
-        )
+        var bestSoFar: ScoredYouTubeCandidate? = null
 
-        // Stage 1: Single targeted Music-category search (preserves BBC / Anthology / Love / Edition context)
-        val stage1SearchItems = executeSearchOrThrowQuota {
-            api.searchMusicVideos(
-                bearerToken = bearer,
-                regionCode = regionCode,
-                maxResults = 15,
-                query = primaryQuery
-            ).items
-        }
-        val stage1Verified = verifyAndPickBestCandidate(
+        // === PASS 1 (Primary, maxResults=15) ===
+        val pass1Query = buildPass1Query(artist, cleanTitle, song.catalogGroup, version)
+        val pass1Items = executeSearchPass(bearer, pass1Query, maxResults = 15)
+        val pass1Best = evaluateSearchCandidates(
             bearer = bearer,
-            searchItems = stage1SearchItems,
-            cleanTitle = cleanTitle,
+            searchItems = pass1Items,
+            expectedTitle = cleanTitle,
+            expectedArtist = artist,
             catalogGroup = song.catalogGroup,
             version = version,
             regionCode = regionCode
         )
-        if (stage1Verified != null) return stage1Verified
-
-        // Stage 2: Official Beatles channel search (only if Stage 1 had zero strict playable hits)
-        val channelQuery = when (song.catalogGroup) {
-            CatalogGroup.LIVE_BBC -> "$cleanTitle BBC"
-            CatalogGroup.ANTHOLOGY -> "$cleanTitle Anthology"
-            CatalogGroup.LOVE -> "$cleanTitle Love"
-            CatalogGroup.OFFICIAL_STUDIO -> when (version) {
-                ExportVersion.MONO -> "$cleanTitle Mono"
-                ExportVersion.REMASTERED -> "$cleanTitle Remastered"
-                ExportVersion.LATEST_RELEASED -> cleanTitle
+        if (pass1Best != null) {
+            bestSoFar = pass1Best
+            // Early exit to preserve quota whenever Pass 1 found a clean Audio Art Track matching our goal!
+            val satisfiedEdition = version == ExportVersion.LATEST_RELEASED || pass1Best.matchesRequestedEdition
+            if (pass1Best.isOfficialArtTrack && satisfiedEdition) {
+                return pass1Best.videoId
             }
         }
-        val stage2SearchItems = executeSearchOrThrowQuota {
-            api.searchVideoOnChannel(
-                bearerToken = bearer,
-                channelId = OFFICIAL_BEATLES_CHANNEL_ID,
-                regionCode = regionCode,
-                maxResults = 15,
-                query = channelQuery
-            ).items
+
+        // === PASS 2 (Broad Official Audio Fallback, maxResults=12) ===
+        val pass2Query = buildPass2Query(artist, cleanTitle, song.catalogGroup)
+        if (!pass2Query.equals(pass1Query, ignoreCase = true)) {
+            val pass2Items = executeSearchPass(bearer, pass2Query, maxResults = 12)
+            val pass2Best = evaluateSearchCandidates(
+                bearer = bearer,
+                searchItems = pass2Items,
+                expectedTitle = cleanTitle,
+                expectedArtist = artist,
+                catalogGroup = song.catalogGroup,
+                version = version,
+                regionCode = regionCode
+            )
+            if (pass2Best != null && (bestSoFar == null || pass2Best.score > bestSoFar.score)) {
+                bestSoFar = pass2Best
+            }
+            if (bestSoFar != null && bestSoFar.isOfficialArtTrack) {
+                return bestSoFar.videoId
+            }
         }
-        return verifyAndPickBestCandidate(
+
+        // If Pass 1 or Pass 2 already found a verified official match (even non-Topic), return it without spending Pass 3 quota
+        if (bestSoFar != null) {
+            return bestSoFar.videoId
+        }
+
+        // === PASS 3 (Final Fallback — no quotes, maxResults=10) ===
+        val pass3Query = buildPass3Query(artist, cleanTitle, song.catalogGroup)
+        val pass3Items = executeSearchPass(bearer, pass3Query, maxResults = 10)
+        val pass3Best = evaluateSearchCandidates(
             bearer = bearer,
-            searchItems = stage2SearchItems,
-            cleanTitle = cleanTitle,
+            searchItems = pass3Items,
+            expectedTitle = cleanTitle,
+            expectedArtist = artist,
             catalogGroup = song.catalogGroup,
             version = version,
             regionCode = regionCode
         )
+        return pass3Best?.videoId
     }
 
-    private suspend fun executeSearchOrThrowQuota(
-        block: suspend () -> List<YouTubeSearchItem>
+    private suspend fun executeSearchPass(
+        bearer: String,
+        query: String,
+        maxResults: Int
     ): List<YouTubeSearchItem> {
         return try {
-            block()
+            api.searchMusicVideos(
+                bearerToken = bearer,
+                maxResults = maxResults,
+                query = query
+            ).items
         } catch (e: HttpException) {
-            val body = runCatching { e.response()?.errorBody()?.string().orEmpty() }.getOrDefault("")
-            if ((e.code() == 403 || e.code() == 429) &&
-                (body.contains("quotaExceeded", ignoreCase = true) ||
-                    body.contains("rateLimitExceeded", ignoreCase = true) ||
-                    body.contains("dailyLimitExceeded", ignoreCase = true))
-            ) {
-                throw QuotaExceededSignal("YouTube API quota exceeded")
+            if (e.code() == 401 || e.code() == 403) {
+                throw mapFatalHttpException(e)
             }
             emptyList()
         } catch (_: Exception) {
@@ -563,65 +610,108 @@ class YouTubeExportRepository {
         }
     }
 
-    private suspend fun verifyAndPickBestCandidate(
+    private suspend fun evaluateSearchCandidates(
         bearer: String,
         searchItems: List<YouTubeSearchItem>,
-        cleanTitle: String,
+        expectedTitle: String,
+        expectedArtist: String,
         catalogGroup: CatalogGroup,
         version: ExportVersion,
         regionCode: String
-    ): String? {
-        val candidateIds = searchItems
-            .mapNotNull { it.id?.videoId?.takeIf { id -> id.isNotBlank() } }
-            .distinct()
-            .take(15)
+    ): ScoredYouTubeCandidate? {
+        if (searchItems.isEmpty()) return null
+
+        val candidateIds = searchItems.mapNotNull { it.id?.videoId?.takeIf { id -> id.isNotBlank() } }.distinct()
         if (candidateIds.isEmpty()) return null
 
-        // Single 1-unit videos.list call gives full untruncated descriptions, categoryId, and region restrictions!
+        // Single 1-unit videos.list call gives full untruncated descriptions ("Provided to YouTube by...",
+        // BBC/Anthology album credits) and region playability without risking 100-unit searches.
         val detailedVideos = try {
             api.getVideoDetails(
                 bearerToken = bearer,
                 ids = candidateIds.joinToString(",")
             ).items
+        } catch (e: HttpException) {
+            if (e.code() == 401 || e.code() == 403) throw mapFatalHttpException(e)
+            emptyList()
         } catch (_: Exception) {
-            // Fall back to search snippets if videos.list momentarily fails
-            return pickBestOfficialCandidate(
-                items = searchItems,
-                cleanTitle = cleanTitle,
-                version = version,
-                catalogGroup = catalogGroup
-            )
+            emptyList()
         }
 
-        return pickBestVerifiedVideoDetail(
-            videos = detailedVideos,
-            cleanTitle = cleanTitle,
+        if (detailedVideos.isNotEmpty()) {
+            val detailPick = pickBestScoredVideoDetail(
+                videos = detailedVideos,
+                expectedTitle = expectedTitle,
+                expectedArtist = expectedArtist,
+                version = version,
+                catalogGroup = catalogGroup,
+                regionCode = regionCode
+            )
+            if (detailPick != null) return detailPick
+        }
+
+        return pickBestScoredSearchItem(
+            items = searchItems,
+            expectedTitle = expectedTitle,
+            expectedArtist = expectedArtist,
             version = version,
-            catalogGroup = catalogGroup,
-            regionCode = regionCode
+            catalogGroup = catalogGroup
         )
     }
 
-    internal fun buildCatalogAwareSearchQuery(
+    internal fun buildPass1Query(
+        artist: String,
         cleanTitle: String,
         catalogGroup: CatalogGroup,
-        version: ExportVersion,
-        isQuarrymen: Boolean = false
-    ): String = when (catalogGroup) {
-        CatalogGroup.LIVE_BBC -> {
-            val suffix = if (version == ExportVersion.MONO) "Mono" else ""
-            "The Beatles $cleanTitle Live at the BBC $suffix".trim()
+        version: ExportVersion
+    ): String {
+        val catalogToken = when (catalogGroup) {
+            CatalogGroup.LIVE_BBC -> "BBC"
+            CatalogGroup.ANTHOLOGY -> "Anthology"
+            CatalogGroup.LOVE -> "Love"
+            CatalogGroup.OFFICIAL_STUDIO -> ""
         }
-        CatalogGroup.ANTHOLOGY -> {
-            val artist = if (isQuarrymen) "The Quarrymen" else "The Beatles"
-            "$artist $cleanTitle Anthology"
+        val editionToken = when {
+            catalogGroup != CatalogGroup.OFFICIAL_STUDIO -> ""
+            version == ExportVersion.REMASTERED -> "Remastered"
+            version == ExportVersion.MONO -> "Mono"
+            else -> ""
         }
-        CatalogGroup.LOVE -> "The Beatles $cleanTitle Love"
-        CatalogGroup.OFFICIAL_STUDIO -> when (version) {
-            ExportVersion.LATEST_RELEASED -> "The Beatles $cleanTitle"
-            ExportVersion.REMASTERED -> "The Beatles $cleanTitle Remastered 2009"
-            ExportVersion.MONO -> "The Beatles $cleanTitle Mono"
+        return listOf(artist, cleanTitle, catalogToken, editionToken, "\"Provided to YouTube\"")
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+    }
+
+    internal fun buildPass2Query(
+        artist: String,
+        cleanTitle: String,
+        catalogGroup: CatalogGroup
+    ): String {
+        val catalogToken = when (catalogGroup) {
+            CatalogGroup.LIVE_BBC -> "Live at the BBC"
+            CatalogGroup.ANTHOLOGY -> "Anthology"
+            CatalogGroup.LOVE -> "Love"
+            CatalogGroup.OFFICIAL_STUDIO -> ""
         }
+        return listOf(artist, cleanTitle, catalogToken, "\"Provided to YouTube\"")
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+    }
+
+    internal fun buildPass3Query(
+        artist: String,
+        cleanTitle: String,
+        catalogGroup: CatalogGroup
+    ): String {
+        val catalogToken = when (catalogGroup) {
+            CatalogGroup.LIVE_BBC -> "BBC"
+            CatalogGroup.ANTHOLOGY -> "Anthology"
+            CatalogGroup.LOVE -> "Love"
+            CatalogGroup.OFFICIAL_STUDIO -> ""
+        }
+        return listOf(artist, cleanTitle, catalogToken, "audio")
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
     }
 
     internal fun pickBestVerifiedVideoDetail(
@@ -629,206 +719,396 @@ class YouTubeExportRepository {
         cleanTitle: String,
         version: ExportVersion,
         catalogGroup: CatalogGroup = CatalogGroup.OFFICIAL_STUDIO,
-        regionCode: String = "US"
-    ): String? {
-        val normTarget = normalize(cleanTitle)
-        return videos
-            .mapNotNull { video ->
-                val videoId = video.id?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val snippet = video.snippet ?: return@mapNotNull null
-
-                // Verify public & processed so YouTube Music will actually display it
-                val privacy = video.status?.privacyStatus?.lowercase(Locale.US)
-                if (privacy != null && privacy != "public") return@mapNotNull null
-                val uploadStatus = video.status?.uploadStatus?.lowercase(Locale.US)
-                if (uploadStatus != null && uploadStatus != "processed") return@mapNotNull null
-
-                // Verify Music category (categoryId == "10") so YouTube Music never hides it
-                val catId = snippet.categoryId
-                if (catId != null && catId != "10") return@mapNotNull null
-
-                // Verify playable in the user's region (prevents "4 added" -> 0 visible in YouTube Music!)
-                val restriction = video.contentDetails?.regionRestriction
-                if (restriction != null) {
-                    val blocked = restriction.blocked?.map { it.uppercase(Locale.US) }.orEmpty()
-                    if (regionCode.uppercase(Locale.US) in blocked) return@mapNotNull null
-                    val allowed = restriction.allowed?.map { it.uppercase(Locale.US) }.orEmpty()
-                    if (allowed.isNotEmpty() && regionCode.uppercase(Locale.US) !in allowed) return@mapNotNull null
-                }
-
-                val score = scoreOfficialCandidate(
-                    snippet = snippet,
-                    normTarget = normTarget,
-                    version = version,
-                    catalogGroup = catalogGroup
-                ) ?: return@mapNotNull null
-
-                videoId to score
-            }
-            .maxByOrNull { it.second }
-            ?.first
-    }
+        regionCode: String = "US",
+        expectedArtist: String = "The Beatles"
+    ): String? = pickBestScoredVideoDetail(
+        videos = videos,
+        expectedTitle = cleanTitle,
+        expectedArtist = expectedArtist,
+        version = version,
+        catalogGroup = catalogGroup,
+        regionCode = regionCode
+    )?.videoId
 
     internal fun pickBestOfficialCandidate(
         items: List<YouTubeSearchItem>,
         cleanTitle: String,
         version: ExportVersion,
+        catalogGroup: CatalogGroup = CatalogGroup.OFFICIAL_STUDIO,
+        expectedArtist: String = "The Beatles"
+    ): String? = pickBestScoredSearchItem(
+        items = items,
+        expectedTitle = cleanTitle,
+        expectedArtist = expectedArtist,
+        version = version,
+        catalogGroup = catalogGroup
+    )?.videoId
+
+    internal fun pickBestScoredVideoDetail(
+        videos: List<YouTubeVideoDetail>,
+        expectedTitle: String,
+        expectedArtist: String = "The Beatles",
+        version: ExportVersion,
+        catalogGroup: CatalogGroup = CatalogGroup.OFFICIAL_STUDIO,
+        regionCode: String = "US"
+    ): ScoredYouTubeCandidate? {
+        return videos
+            .mapNotNull { video ->
+                val videoId = video.id?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val snippet = video.snippet ?: return@mapNotNull null
+
+                val privacy = video.status?.privacyStatus?.lowercase(Locale.US)
+                if (privacy != null && privacy != "public") return@mapNotNull null
+                val uploadStatus = video.status?.uploadStatus?.lowercase(Locale.US)
+                if (uploadStatus != null && uploadStatus != "processed") return@mapNotNull null
+
+                val catId = snippet.categoryId
+                if (catId != null && catId != "10") return@mapNotNull null
+
+                val restriction = video.contentDetails?.regionRestriction
+                if (restriction != null) {
+                    val userRegion = regionCode.uppercase(Locale.US)
+                    val blocked = restriction.blocked?.map { it.uppercase(Locale.US) }.orEmpty()
+                    if (userRegion in blocked) return@mapNotNull null
+                    val allowed = restriction.allowed?.map { it.uppercase(Locale.US) }.orEmpty()
+                    if (allowed.isNotEmpty() && userRegion !in allowed) return@mapNotNull null
+                }
+
+                scoreCandidate(
+                    videoId = videoId,
+                    snippet = snippet,
+                    expectedTitle = expectedTitle,
+                    expectedArtist = expectedArtist,
+                    version = version,
+                    catalogGroup = catalogGroup
+                )
+            }
+            .maxByOrNull { it.score }
+    }
+
+    internal fun pickBestScoredSearchItem(
+        items: List<YouTubeSearchItem>,
+        expectedTitle: String,
+        expectedArtist: String = "The Beatles",
+        version: ExportVersion,
         catalogGroup: CatalogGroup = CatalogGroup.OFFICIAL_STUDIO
-    ): String? {
-        val normTarget = normalize(cleanTitle)
+    ): ScoredYouTubeCandidate? {
         return items
             .mapNotNull { item ->
                 val videoId = item.id?.videoId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val snippet = item.snippet ?: return@mapNotNull null
-                val score = scoreOfficialCandidate(
+                scoreCandidate(
+                    videoId = videoId,
                     snippet = snippet,
-                    normTarget = normTarget,
+                    expectedTitle = expectedTitle,
+                    expectedArtist = expectedArtist,
                     version = version,
                     catalogGroup = catalogGroup
-                ) ?: return@mapNotNull null
-                videoId to score
+                )
             }
-            .maxByOrNull { it.second }
-            ?.first
+            .maxByOrNull { it.score }
     }
 
-    private fun scoreOfficialCandidate(
+    internal fun scoreCandidate(
+        videoId: String,
         snippet: YouTubeSearchSnippet,
-        normTarget: String,
+        expectedTitle: String,
+        expectedArtist: String = "The Beatles",
         version: ExportVersion,
-        catalogGroup: CatalogGroup
-    ): Int? {
-        if (!isVerifiedOfficialBeatlesUpload(snippet)) return null
+        catalogGroup: CatalogGroup = CatalogGroup.OFFICIAL_STUDIO
+    ): ScoredYouTubeCandidate? {
+        // 1. Decode HTML entities FIRST on title, description, and channelTitle!
+        val titleDecoded = decodeHtmlEntities(snippet.title.orEmpty()).trim()
+        val descDecoded = decodeHtmlEntities(snippet.description.orEmpty()).trim()
+        val channelDecoded = decodeHtmlEntities(snippet.channelTitle.orEmpty()).trim()
+        val channelId = snippet.channelId?.trim().orEmpty()
 
-        val titleRaw = decodeHtmlEntities(snippet.title.orEmpty())
-        val descRaw = decodeHtmlEntities(snippet.description.orEmpty())
-        val titleLower = titleRaw.lowercase(Locale.US)
-        val descLower = descRaw.lowercase(Locale.US)
+        val titleLower = titleDecoded.lowercase(Locale.US)
+        val descLower = descDecoded.lowercase(Locale.US)
+        val channelLower = channelDecoded.lowercase(Locale.US)
         val combinedLower = "$titleLower $descLower"
 
-        // Hard block fan uploads, covers, DJ remixes, karaoke, tutorials, lyrics, documentaries
-        if (FAN_AND_UNOFFICIAL_BLOCKLIST.any { titleLower.contains(it) }) return null
-
-        // Block unofficial "remix" unless it's an officially dated Beatles/Giles Martin mix for LATEST_RELEASED
-        val hasOfficialDatedMix = OFFICIAL_REMIX_YEAR_REGEX.containsMatchIn(titleLower) ||
-            OFFICIAL_REMIX_YEAR_REGEX.containsMatchIn(descLower) ||
-            titleLower.contains("giles martin")
-        if (titleLower.contains("remix") && !hasOfficialDatedMix) return null
-
-        // Strong song title match
-        val normTitle = normalize(titleRaw)
-        val titleScore = when {
-            normTitle.startsWith(normTarget) -> 100
-            normTitle.contains(normTarget) -> 85
-            wordOverlapScore(normTarget, normTitle) >= 0.80 -> 65
-            else -> return null
+        // 2. Hard-reject obvious non-song junk (karaoke, covers, tutorials, tributes, reactions, etc.)
+        if (HARD_REJECT_JUNK_PHRASES.any { titleLower.contains(it) || channelLower.contains(it) }) {
+            return null
+        }
+        if (STANDALONE_COVER_REGEX.containsMatchIn(titleLower)) {
+            return null
         }
 
-        // Strict catalog-group checks so BBC-only and Anthology-only exports NEVER pull wrong studio albums!
+        val normExpected = normalizeTitle(expectedTitle)
+        val expectedIsInstrumental = INSTRUMENTAL_TITLES.any { normExpected == it || normExpected.contains(it) } ||
+            normExpected.contains("instrumental")
+        if (!expectedIsInstrumental && titleLower.contains("instrumental")) {
+            return null
+        }
+
+        // 3. Official Audio Art Track & Channel verification (accepts Topic, Various Artists - Topic, distributor & official channels)
+        val hasProvidedByOrAutoGen = descLower.contains("provided to youtube by") ||
+            descLower.contains("auto-generated by youtube")
+        val isTopicChannel = channelLower.endsWith("- topic") || channelLower.endsWith("– topic")
+        val isOfficialArtTrack = hasProvidedByOrAutoGen || isTopicChannel
+
+        val isOfficialMainOrKnownChannel = channelId in OFFICIAL_BEATLES_CHANNEL_IDS ||
+            channelLower in OFFICIAL_MAIN_CHANNELS ||
+            channelLower.contains("beatles") ||
+            channelLower.contains("quarrymen")
+
+        val expectedArtistLower = expectedArtist.lowercase(Locale.US)
+        val mentionsArtist = channelLower.contains("beatles") ||
+            channelLower.contains("quarrymen") ||
+            titleLower.contains("beatles") ||
+            titleLower.contains("quarrymen") ||
+            descLower.contains("the beatles") ||
+            descLower.contains("beatles") ||
+            descLower.contains("quarrymen") ||
+            descLower.contains("calderstone") ||
+            (expectedArtistLower.isNotBlank() && (titleLower.contains(expectedArtistLower) || descLower.contains(expectedArtistLower)))
+
+        // Accept official channel, <Artist> - Topic, OR Various Artists / collaborator Topic Art Tracks mentioning artist
+        val isVerifiedOfficial = when {
+            isOfficialMainOrKnownChannel -> true
+            isOfficialArtTrack && mentionsArtist -> true
+            else -> false
+        }
+        if (!isVerifiedOfficial) return null
+
+        // 4. Title matching after stripping artist prefixes & edition suffixes
+        val titleMatchBonus = computeTitleMatchBonus(
+            expectedTitle = expectedTitle,
+            candidateTitleDecoded = titleDecoded
+        ) ?: return null
+
+        // 5. Strict catalog-group gating for Live at the BBC, Anthology, and Love (never leak studio tracks!)
         val isBbcEvidence = combinedLower.contains("live at the bbc") ||
             combinedLower.contains("on air") ||
             titleLower.contains("bbc") ||
-            descLower.contains("bbc")
+            descLower.contains("bbc") ||
+            descLower.contains("saturday club") ||
+            descLower.contains("pop go the beatles") ||
+            descLower.contains("from us to you")
         val isAnthologyEvidence = combinedLower.contains("anthology") ||
-            ANTHOLOGY_EXCLUSIVE_TITLES.any { normTarget.contains(it) }
+            titleLower.contains("take ") ||
+            titleLower.contains("demo") ||
+            channelLower.contains("quarrymen") ||
+            ANTHOLOGY_EXCLUSIVE_TITLES.any { normExpected.contains(it) }
         val isLoveEvidence = titleLower.contains("love") ||
-            descLower.contains("love\n") ||
             descLower.contains("· love") ||
-            descLower.contains("love version")
+            descLower.contains("\nlove\n") ||
+            descLower.endsWith("\nlove") ||
+            descLower.contains("love version") ||
+            expectedTitle.contains("/")
 
-        val catalogScore = when (catalogGroup) {
+        val catalogBonus = when (catalogGroup) {
             CatalogGroup.LIVE_BBC -> {
-                if (!isBbcEvidence) return null // Strict BBC only!
-                80
+                if (!isBbcEvidence) return null
+                40
             }
             CatalogGroup.ANTHOLOGY -> {
-                if (!isAnthologyEvidence) return null // Strict Anthology only!
-                75
+                if (!isAnthologyEvidence) return null
+                35
             }
             CatalogGroup.LOVE -> {
                 if (!isLoveEvidence) return null
-                75
+                35
             }
             CatalogGroup.OFFICIAL_STUDIO -> {
-                if (isBbcEvidence || combinedLower.contains("anthology")) -35 else 20
+                if (isBbcEvidence || combinedLower.contains("anthology")) -45 else 15
             }
         }
 
-        // Strict edition scoring for Latest released version, Remastered, and Mono
-        val editionScore = when (version) {
-            ExportVersion.MONO -> {
-                // Strictly require official Mono master
-                if (!titleLower.contains("mono") && !descLower.contains("mono")) return null
-                if (hasOfficialDatedMix) return null
-                60
+        // 6. Audio-Only First Scoring
+        var score = titleMatchBonus + catalogBonus
+
+        if (hasProvidedByOrAutoGen) {
+            score += 170
+        }
+        if (isTopicChannel) {
+            score += 50
+        }
+
+        val isMusicVideo = MUSIC_VIDEO_PHRASES.any { titleLower.contains(it) || descLower.contains(it) } ||
+            channelLower.contains("vevo")
+        if (isMusicVideo) {
+            score -= 180
+        }
+
+        // Main non-Topic artist channel upload without "Provided to YouTube by" is usually a video
+        if (isOfficialMainOrKnownChannel && !isTopicChannel && !hasProvidedByOrAutoGen) {
+            score -= 80
+        }
+
+        // Penalize live concert videos unless the catalog track itself is a live track
+        val expectedIsLive = catalogGroup == CatalogGroup.LIVE_BBC ||
+            titleLower.contains("bbc") && catalogGroup == CatalogGroup.LIVE_BBC ||
+            expectedTitle.lowercase(Locale.US).contains("live")
+        val candidateIsLiveConcert = LIVE_CONCERT_PHRASES.any { titleLower.contains(it) }
+        if (!expectedIsLive && candidateIsLiveConcert) {
+            score -= 110
+        }
+
+        // 7. Edition preference bonus (with graceful fallback to best official audio!)
+        val hasDatedMix = OFFICIAL_REMIX_YEAR_REGEX.containsMatchIn(titleLower) ||
+            OFFICIAL_REMIX_YEAR_REGEX.containsMatchIn(descLower)
+        val hasRemaster = titleLower.contains("remaster") || descLower.contains("remaster")
+        val hasMono = titleLower.contains("mono") || descLower.contains("mono")
+
+        val matchesRequestedEdition: Boolean
+        val editionBonus: Int
+        when (version) {
+            ExportVersion.LATEST_RELEASED -> {
+                matchesRequestedEdition = true
+                editionBonus = when {
+                    titleLower.contains("2025") || titleLower.contains("2026") -> 48
+                    titleLower.contains("2023") || titleLower.contains("2024") -> 45
+                    titleLower.contains("2021") || titleLower.contains("2022") -> 40
+                    titleLower.contains("2018") || titleLower.contains("2019") || titleLower.contains("2020") -> 35
+                    titleLower.contains("2017") -> 32
+                    titleLower.contains("remastered 2009") -> 20
+                    hasRemaster -> 15
+                    else -> 5
+                }
             }
             ExportVersion.REMASTERED -> {
-                // Strictly require official Remastered edition (exclude Giles Martin anniversary remixes)
-                if (hasOfficialDatedMix) return null
-                val hasRemaster = titleLower.contains("remaster") || descLower.contains("remaster")
-                // BBC Vol. 1 (2013 remaster) & Anthology tracks are official remastered catalog releases
-                if (!hasRemaster && catalogGroup == CatalogGroup.OFFICIAL_STUDIO) return null
-                when {
-                    titleLower.contains("remastered 2009") -> 60
-                    titleLower.contains("remastered") -> 50
-                    descLower.contains("remastered") -> 40
-                    else -> 25
+                matchesRequestedEdition = hasRemaster && !hasDatedMix
+                editionBonus = when {
+                    titleLower.contains("remastered 2009") -> 45
+                    hasRemaster && !hasDatedMix -> 35
+                    hasDatedMix -> -15
+                    else -> 0
                 }
             }
-            ExportVersion.LATEST_RELEASED -> {
-                // Prefer the newest official Beatles release/mix (2025..2017 -> 2013 -> 2009 -> official)
-                when {
-                    titleLower.contains("2025") -> 75
-                    titleLower.contains("2024") -> 72
-                    titleLower.contains("2023") -> 70
-                    titleLower.contains("2022") -> 66
-                    titleLower.contains("2021") -> 62
-                    titleLower.contains("2019") -> 58
-                    titleLower.contains("2018") -> 54
-                    titleLower.contains("2017") -> 50
-                    titleLower.contains("2013") -> 46
-                    titleLower.contains("remastered 2009") -> 40
-                    titleLower.contains("remastered") -> 35
-                    else -> 20
-                }
+            ExportVersion.MONO -> {
+                matchesRequestedEdition = hasMono
+                editionBonus = if (hasMono) 55 else 0
             }
         }
+        score += editionBonus
 
-        val isOfficialAudio = descLower.contains("provided to youtube") ||
-            descLower.contains("auto-generated by youtube") ||
-            snippet.channelTitle.equals("The Beatles - Topic", ignoreCase = true) ||
-            snippet.channelTitle.equals("The Quarrymen - Topic", ignoreCase = true)
-        val audioScore = if (isOfficialAudio) 50 else 0
-        val videoPenalty = if (titleLower.contains("music video") || titleLower.contains("promotional film")) -25 else 0
-
-        return titleScore + catalogScore + editionScore + audioScore + videoPenalty
+        return ScoredYouTubeCandidate(
+            videoId = videoId,
+            score = score,
+            isOfficialArtTrack = isOfficialArtTrack && !isMusicVideo,
+            matchesRequestedEdition = matchesRequestedEdition
+        )
     }
 
-    internal fun isVerifiedOfficialBeatlesUpload(snippet: YouTubeSearchSnippet): Boolean {
-        val channelId = snippet.channelId?.trim().orEmpty()
-        val channelTitle = snippet.channelTitle?.trim()?.lowercase(Locale.US).orEmpty()
-        val descLower = snippet.description?.lowercase(Locale.US).orEmpty()
-        if (channelId in OFFICIAL_BEATLES_CHANNEL_IDS) return true
-        if (channelTitle in OFFICIAL_CHANNEL_TITLES) return true
-        if (descLower.contains("provided to youtube by universal music group") &&
-            (descLower.contains("the beatles") || descLower.contains("quarrymen") || descLower.contains("calderstone"))
+    internal fun computeTitleMatchBonus(
+        expectedTitle: String,
+        candidateTitleDecoded: String
+    ): Int? {
+        val normExpected = normalizeTitle(expectedTitle)
+        val normExpectedCore = normalizeTitle(ANY_PARENS_REGEX.replace(expectedTitle, ""))
+        if (normExpected.isBlank()) return null
+
+        val strippedCandidate = stripArtistAndEditionFromTitle(candidateTitleDecoded)
+        val normStrippedCandidate = normalizeTitle(strippedCandidate)
+        val normCoreCandidate = normalizeTitle(ANY_PARENS_REGEX.replace(strippedCandidate, ""))
+        val normFullCandidate = normalizeTitle(LEADING_ARTIST_PREFIX_REGEX.replace(candidateTitleDecoded, ""))
+
+        // 1. Exact stripped title match
+        if (normStrippedCandidate == normExpected) return 100
+
+        // 2. Exact core title match (ignoring parenthetical subtitles)
+        if (normExpectedCore.isNotBlank() &&
+            (normCoreCandidate == normExpectedCore || normStrippedCandidate == normExpectedCore)
         ) {
-            return true
+            return 92
         }
-        return false
+
+        // 3. Candidate starts with "<expectedTitle> " and remaining tokens are only edition/year keywords
+        if (normFullCandidate.startsWith("$normExpected ")) {
+            val remainder = normFullCandidate.removePrefix("$normExpected ").trim()
+            val remainderTokens = remainder.split(" ").filter { it.isNotBlank() }
+            if (remainderTokens.isNotEmpty() && remainderTokens.all { isEditionOrYearToken(it) }) {
+                return 90
+            }
+        }
+        if (normExpectedCore.isNotBlank() && normFullCandidate.startsWith("$normExpectedCore ")) {
+            val remainder = normFullCandidate.removePrefix("$normExpectedCore ").trim()
+            val remainderTokens = remainder.split(" ").filter { it.isNotBlank() }
+            if (remainderTokens.isNotEmpty() && remainderTokens.all { isEditionOrYearToken(it) }) {
+                return 86
+            }
+        }
+
+        // 4. Multi-song medley / Love mashup overlap (e.g. "Drive My Car / The Word / What You're Doing")
+        if (expectedTitle.contains("/") && wordOverlapScore(normExpected, normFullCandidate) >= 0.80) {
+            return 80
+        }
+
+        // 5. Fallback substring match when stripped candidate clearly starts with expected title
+        if (normExpected.length >= 5 && normStrippedCandidate.startsWith("$normExpected ")) {
+            val remainderTokens = normStrippedCandidate.removePrefix("$normExpected ").split(" ").filter { it.isNotBlank() }
+            if (remainderTokens.size <= 3 && remainderTokens.all { isEditionOrYearToken(it) }) {
+                return 82
+            }
+        }
+
+        return null
+    }
+
+    internal fun stripArtistAndEditionFromTitle(rawTitle: String): String {
+        var result = rawTitle
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .replace('“', '"')
+            .replace('”', '"')
+            .trim()
+        result = LEADING_ARTIST_PREFIX_REGEX.replace(result, "")
+        result = EDITION_PARENS_REGEX.replace(result, "")
+        result = TRAILING_DASH_EDITION_REGEX.replace(result, "")
+        return result.trim()
+    }
+
+    private fun isEditionOrYearToken(token: String): Boolean {
+        return token in EDITION_KEYWORDS || YEAR_TOKEN_REGEX.matches(token)
+    }
+
+    internal fun decodeHtmlEntities(input: String): String =
+        input.replace("&amp;", "&")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&apos;", "'")
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+
+    internal fun normalizeTitle(input: String): String {
+        val unified = input
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .replace('`', '\'')
+            .replace('“', '"')
+            .replace('”', '"')
+            .replace("&", " and ")
+        val noAccents = Normalizer.normalize(unified, Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return noAccents.lowercase(Locale.US)
+            .replace("'", "")
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     fun buildTrackQuery(entry: RankedSongEntry, version: ExportVersion): String {
         val cleanTitle = cleanSongTitle(entry.song.title)
-        val normTitle = normalize(cleanTitle)
+        val normTitle = normalizeTitle(cleanTitle)
         val isQuarrymen = entry.song.catalogGroup == CatalogGroup.ANTHOLOGY &&
             QUARRYMEN_TITLES.any { normTitle.contains(it) }
-        return buildCatalogAwareSearchQuery(
-            cleanTitle = cleanTitle,
-            catalogGroup = entry.song.catalogGroup,
-            version = version,
-            isQuarrymen = isQuarrymen
-        )
+        val artist = if (isQuarrymen) "The Quarrymen" else "The Beatles"
+        val catalogToken = when (entry.song.catalogGroup) {
+            CatalogGroup.LIVE_BBC -> "Live at the BBC"
+            CatalogGroup.ANTHOLOGY -> "Anthology"
+            CatalogGroup.LOVE -> "Love"
+            CatalogGroup.OFFICIAL_STUDIO -> when (version) {
+                ExportVersion.LATEST_RELEASED -> ""
+                ExportVersion.REMASTERED -> "Remastered"
+                ExportVersion.MONO -> "Mono"
+            }
+        }
+        return listOf(artist, cleanTitle, catalogToken).filter { it.isNotBlank() }.joinToString(" ")
     }
 
     fun buildYouTubeMusicSearchUrl(entry: RankedSongEntry, version: ExportVersion): String {
@@ -854,26 +1134,9 @@ class YouTubeExportRepository {
     }
 
     private fun cleanSongTitle(title: String): String =
-        title.replace(Regex("\\s*\\(.*?\\)"), "")
+        EDITION_PARENS_REGEX.replace(title, "")
             .replace(Regex("\\s*\\[.*?]"), "")
             .trim()
-
-    private fun decodeHtmlEntities(input: String): String =
-        input.replace("&amp;", "&")
-            .replace("&#39;", "'")
-            .replace("&quot;", "\"")
-
-    private fun normalize(input: String): String {
-        val noAccents = Normalizer.normalize(input, Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-        return noAccents.lowercase(Locale.US)
-            .replace("'", "")
-            .replace("’", "")
-            .replace("&", "and")
-            .replace(Regex("[^a-z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-    }
 
     private fun wordOverlapScore(target: String, candidate: String): Double {
         val wt = target.split(" ").filter { it.length > 1 }.toSet()

@@ -359,6 +359,7 @@ private fun AuthenticatedBeatlesShell(
                     prompt = headOverlay,
                     currentVaultSongIds = currentSession.nowhereLandVaultSongIds,
                     audioState = audioState,
+                    onDeleteVaultSlotBeforeTrivia = viewModel::deleteVaultSlotAndStartTrivia,
                     onSubmitAnswer = viewModel::submitTriviaAnswer,
                     onReplaceVaultSlot = viewModel::replaceVaultSlotAndSave,
                     onClose = viewModel::declineOrCloseNowhereLandVault
